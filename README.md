@@ -103,7 +103,7 @@ Plus one sensor *Webhook last received* for the integration.
 
 ```bash
 pip install -r requirements_test.txt
-pytest -q tests --cov=custom_components.netatmo_melder   # Python 3.13
+pytest -q tests --cov=custom_components.netatmo_melder   # Python 3.14
 ruff check .
 ```
 

@@ -1,14 +1,14 @@
-"""Tests for the plain aiohttp client (aioresponses, no Home Assistant involved)."""
+"""Tests for the plain aiohttp client (no Home Assistant involved)."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Generator
+import asyncio
+from collections.abc import AsyncGenerator
 from unittest.mock import patch
 
 import aiohttp
-from aioresponses import aioresponses
 import pytest
-from yarl import URL
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.netatmo_melder import api as api_module
 from custom_components.netatmo_melder.api import (
@@ -28,15 +28,15 @@ GETEVENTS = f"{API_BASE}getevents?home_id={HOME_ID}"
 
 
 @pytest.fixture
-async def session() -> AsyncGenerator[aiohttp.ClientSession]:
-    async with aiohttp.ClientSession() as session:
-        yield session
+def mock_http() -> AiohttpClientMocker:
+    return AiohttpClientMocker()
 
 
 @pytest.fixture
-def mock_http() -> Generator[aioresponses]:
-    with aioresponses() as mocked:
-        yield mocked
+async def session(mock_http: AiohttpClientMocker) -> AsyncGenerator[aiohttp.ClientSession]:
+    session = mock_http.create_session(asyncio.get_running_loop())
+    yield session
+    await session.close()
 
 
 async def _token() -> str:
@@ -48,23 +48,23 @@ def api(session: aiohttp.ClientSession) -> NetatmoMelderApi:
     return NetatmoMelderApi(session, _token)
 
 
-async def test_homesdata(api: NetatmoMelderApi, mock_http: aioresponses) -> None:
-    mock_http.get(HOMESDATA, payload=load_fixture("homesdata.json"))
+async def test_homesdata(api: NetatmoMelderApi, mock_http: AiohttpClientMocker) -> None:
+    mock_http.get(HOMESDATA, json=load_fixture("homesdata.json"))
     body = await api.homesdata()
     assert body["user"]["id"] == "000000000000000000000002"
     assert len(body["homes"][0]["modules"]) == 4
-    request = mock_http.requests[("GET", URL(HOMESDATA))][0]
-    assert request.kwargs["headers"]["Authorization"] == f"Bearer {ACCESS_TOKEN}"
+    [(_, _, _, headers)] = mock_http.mock_calls
+    assert headers["Authorization"] == f"Bearer {ACCESS_TOKEN}"
 
 
-async def test_homestatus(api: NetatmoMelderApi, mock_http: aioresponses) -> None:
-    mock_http.get(HOMESTATUS, payload=load_fixture("homestatus.json"))
+async def test_homestatus(api: NetatmoMelderApi, mock_http: AiohttpClientMocker) -> None:
+    mock_http.get(HOMESTATUS, json=load_fixture("homestatus.json"))
     modules = await api.homestatus(HOME_ID)
     assert [module["wifi_strength"] for module in modules] == [47, 49, 62, 68]
 
 
-async def test_getevents_home_wide(api: NetatmoMelderApi, mock_http: aioresponses) -> None:
-    mock_http.get(GETEVENTS, payload=load_fixture("getevents.json"))
+async def test_getevents_home_wide(api: NetatmoMelderApi, mock_http: AiohttpClientMocker) -> None:
+    mock_http.get(GETEVENTS, json=load_fixture("getevents.json"))
     events = await api.getevents(HOME_ID)
     assert len(events) == 5
     assert {event["module_id"] for event in events} == {
@@ -74,19 +74,24 @@ async def test_getevents_home_wide(api: NetatmoMelderApi, mock_http: aioresponse
     }
 
 
-async def test_getevents_without_events(api: NetatmoMelderApi, mock_http: aioresponses) -> None:
-    mock_http.get(GETEVENTS, payload={"status": "ok", "body": {"home": {"id": HOME_ID}}})
+async def test_getevents_without_events(
+    api: NetatmoMelderApi, mock_http: AiohttpClientMocker
+) -> None:
+    mock_http.get(GETEVENTS, json={"status": "ok", "body": {"home": {"id": HOME_ID}}})
     assert await api.getevents(HOME_ID) == []
 
 
-async def test_addwebhook_and_dropwebhook(api: NetatmoMelderApi, mock_http: aioresponses) -> None:
-    mock_http.post(f"{API_BASE}addwebhook", payload={"status": "ok"})
-    mock_http.post(f"{API_BASE}dropwebhook", payload={"status": "ok"})
+async def test_addwebhook_and_dropwebhook(
+    api: NetatmoMelderApi, mock_http: AiohttpClientMocker
+) -> None:
+    mock_http.post(f"{API_BASE}addwebhook", json={"status": "ok"})
+    mock_http.post(f"{API_BASE}dropwebhook", json={"status": "ok"})
     await api.addwebhook("https://hooks.example.invalid/x")
     await api.dropwebhook()
-    add = mock_http.requests[("POST", URL(f"{API_BASE}addwebhook"))][0]
-    assert add.kwargs["data"] == {"url": "https://hooks.example.invalid/x"}
-    assert ("POST", URL(f"{API_BASE}dropwebhook")) in mock_http.requests
+    add, drop = mock_http.mock_calls
+    assert (add[0], str(add[1])) == ("POST", f"{API_BASE}addwebhook")
+    assert add[2] == {"url": "https://hooks.example.invalid/x"}
+    assert (drop[0], str(drop[1])) == ("POST", f"{API_BASE}dropwebhook")
 
 
 @pytest.mark.parametrize(
@@ -106,30 +111,30 @@ async def test_addwebhook_and_dropwebhook(api: NetatmoMelderApi, mock_http: aior
 )
 async def test_http_errors(
     api: NetatmoMelderApi,
-    mock_http: aioresponses,
+    mock_http: AiohttpClientMocker,
     status: int,
     payload: object,
     error: type[NetatmoApiError],
 ) -> None:
     if payload is None:
-        mock_http.get(HOMESDATA, status=status, body="oops")
+        mock_http.get(HOMESDATA, status=status, text="oops")
     else:
-        mock_http.get(HOMESDATA, status=status, payload=payload)
+        mock_http.get(HOMESDATA, status=status, json=payload)
     with pytest.raises(error):
         await api.homesdata()
 
 
-async def test_invalid_json(api: NetatmoMelderApi, mock_http: aioresponses) -> None:
-    mock_http.get(HOMESDATA, status=200, body="{not json")
+async def test_invalid_json(api: NetatmoMelderApi, mock_http: AiohttpClientMocker) -> None:
+    mock_http.get(HOMESDATA, status=200, text="{not json")
     with pytest.raises(NetatmoConnectionError):
         await api.homesdata()
 
 
 @pytest.mark.parametrize("exception", [TimeoutError(), aiohttp.ClientConnectionError("down")])
 async def test_network_errors(
-    api: NetatmoMelderApi, mock_http: aioresponses, exception: Exception
+    api: NetatmoMelderApi, mock_http: AiohttpClientMocker, exception: Exception
 ) -> None:
-    mock_http.get(HOMESDATA, exception=exception)
+    mock_http.get(HOMESDATA, exc=exception)
     with pytest.raises(NetatmoConnectionError):
         await api.homesdata()
 
@@ -205,9 +210,9 @@ def test_ha_error_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_error_messages_do_not_leak_request_details(
-    api: NetatmoMelderApi, mock_http: aioresponses
+    api: NetatmoMelderApi, mock_http: AiohttpClientMocker
 ) -> None:
-    mock_http.get(HOMESDATA, exception=aiohttp.ClientConnectionError("secret-detail"))
+    mock_http.get(HOMESDATA, exc=aiohttp.ClientConnectionError("secret-detail"))
     with pytest.raises(NetatmoConnectionError) as raised:
         await api.homesdata()
     assert str(raised.value) == "homesdata: ClientConnectionError"

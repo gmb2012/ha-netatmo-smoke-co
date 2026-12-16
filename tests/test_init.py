@@ -5,8 +5,8 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.netatmo_melder.application_credentials import (
     async_get_description_placeholders,
@@ -108,3 +108,16 @@ async def test_application_credentials_placeholders(hass: HomeAssistant) -> None
     placeholders = await async_get_description_placeholders(hass)
     assert placeholders["redirect_url"] == "https://my.home-assistant.io/redirect/oauth"
     assert placeholders["developer_url"].startswith("https://dev.netatmo.com")
+
+
+@pytest.mark.usefixtures("setup_credentials")
+async def test_no_deprecated_home_assistant_methods(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _mock_cloud_api(aioclient_mock)
+    await setup_entry(hass, config_entry)
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert "stop working in Home Assistant" not in caplog.text

@@ -10,7 +10,7 @@ from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNKNO
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.netatmo_melder.const import DOMAIN, OFFLINE_AFTER
 
@@ -55,13 +55,13 @@ async def test_devices(
         NCO: ("Smarter Kohlenmonoxidmelder", "NCO", "1100"),
     }
     for module_id, (name, model, firmware) in expected.items():
-        device = registry.async_get_device({(DOMAIN, module_id)})
+        device = registry.async_get_device_by_identifier((DOMAIN, module_id), config_entry.entry_id)
         assert device is not None, module_id
         assert device.name == name
         assert device.manufacturer == "Netatmo"
         assert device.model == model
         assert device.sw_version == firmware
-    service = registry.async_get_device({(DOMAIN, USER_ID)})
+    service = registry.async_get_device_by_identifier((DOMAIN, USER_ID), config_entry.entry_id)
     assert service is not None
     assert service.entry_type is dr.DeviceEntryType.SERVICE
 
